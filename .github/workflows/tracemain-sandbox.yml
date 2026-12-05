@@ -1,0 +1,501 @@
+# tracemain-template-version: 1
+# TraceMain Sandbox Workflow
+# Copy this file to .github/workflows/tracemain-sandbox.yml in your repository.
+# TraceMain dispatches this workflow to spin up sandboxes for PR and baseline branches.
+
+name: TraceMain Sandbox
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'TraceMain run ID'
+        required: true
+      ref:
+        description: 'Git ref to checkout (SHA or branch)'
+        required: true
+      role:
+        description: 'Sandbox role: pr or baseline'
+        required: true
+      callback_url:
+        description: 'TraceMain callback URL for status updates'
+        required: true
+      run_token:
+        description: 'Auth token for the callback'
+        required: true
+      test_plan:
+        description: 'JSON test plan from the test-plan agent'
+        required: false
+        default: '[]'
+
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # ── Stage: queued ──────────────────────────────────────
+      - name: Report queued
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "queued",
+              "status": "done"
+            }' || true
+
+      # ── Stage: cloning ─────────────────────────────────────
+      - name: Report cloning (start)
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "cloning",
+              "status": "in_progress"
+            }' || true
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref }}
+
+      - name: Report cloning (done)
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "cloning",
+              "status": "done"
+            }' || true
+
+      # ── Stage: installing ──────────────────────────────────
+      - name: Report installing (start)
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "installing",
+              "status": "in_progress"
+            }' || true
+
+      - name: Read config and build
+        id: build
+        run: |
+          # Read .tracemain.yml for the build command
+          if [ -f .tracemain.yml ]; then
+            BUILD_CMD=$(grep -E '^\s*build:' .tracemain.yml | head -1 | sed 's/^[[:space:]]*build:[[:space:]]*//' | sed 's/^"//' | sed 's/"$//')
+            if [ -n "$BUILD_CMD" ]; then
+              echo "Running build: $BUILD_CMD"
+              eval "$BUILD_CMD"
+            else
+              echo "No build command found in .tracemain.yml, skipping"
+            fi
+          else
+            echo "No .tracemain.yml found, skipping build"
+          fi
+
+      - name: Report installing (done)
+        if: success()
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "installing",
+              "status": "done"
+            }' || true
+
+      - name: Report installing (failed)
+        if: failure()
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "installing",
+              "status": "failed",
+              "detail": "Build step failed. Check the Actions log for details."
+            }' || true
+
+      # ── Stage: starting ────────────────────────────────────
+      - name: Report starting (start)
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "starting",
+              "status": "in_progress"
+            }' || true
+
+      - name: Start application
+        id: start
+        run: |
+          if [ -f .tracemain.yml ]; then
+            START_CMD=$(grep -E '^\s*start:' .tracemain.yml | head -1 | sed 's/^[[:space:]]*start:[[:space:]]*//' | sed 's/^"//' | sed 's/"$//')
+            if [ -n "$START_CMD" ]; then
+              echo "Running start: $START_CMD"
+              eval "$START_CMD" &
+              echo "APP_PID=$!" >> $GITHUB_ENV
+              # Give the app a moment to initialize
+              sleep 3
+            else
+              echo "No start command found"
+            fi
+          fi
+
+      - name: Report starting (done)
+        if: success()
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "starting",
+              "status": "done"
+            }' || true
+
+      # ── Stage: health_check ────────────────────────────────
+      - name: Report health_check (start)
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "health_check",
+              "status": "in_progress"
+            }' || true
+
+      - name: Poll health check
+        id: health
+        run: |
+          HEALTH_URL=""
+          TIMEOUT=120
+
+          if [ -f .tracemain.yml ]; then
+            HEALTH_URL=$(grep -E '^\s*health_check:' .tracemain.yml | head -1 | sed 's/^[[:space:]]*health_check:[[:space:]]*//' | sed 's/^"//' | sed 's/"$//')
+            CUSTOM_TIMEOUT=$(grep -E '^\s*health_check_timeout:' .tracemain.yml | head -1 | sed 's/^[[:space:]]*health_check_timeout:[[:space:]]*//')
+            if [ -n "$CUSTOM_TIMEOUT" ]; then
+              TIMEOUT=$CUSTOM_TIMEOUT
+            fi
+          fi
+
+          if [ -z "$HEALTH_URL" ]; then
+            echo "No health_check URL configured, skipping"
+            exit 0
+          fi
+
+          echo "Polling $HEALTH_URL (timeout: ${TIMEOUT}s)"
+          ELAPSED=0
+          INTERVAL=3
+
+          while [ $ELAPSED -lt $TIMEOUT ]; do
+            if curl -sS -o /dev/null -w "%{http_code}" "$HEALTH_URL" 2>/dev/null | grep -q "^2"; then
+              echo "Health check passed after ${ELAPSED}s"
+              exit 0
+            fi
+            sleep $INTERVAL
+            ELAPSED=$((ELAPSED + INTERVAL))
+            echo "  Waiting... (${ELAPSED}s / ${TIMEOUT}s)"
+          done
+
+          echo "Health check timed out after ${TIMEOUT}s"
+          exit 1
+
+      - name: Report health_check (done / ready)
+        if: success()
+        run: |
+          # Report health_check done
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "health_check",
+              "status": "done"
+            }' || true
+
+          # Report ready
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "ready",
+              "status": "done"
+            }' || true
+
+      - name: Report health_check (failed)
+        if: failure()
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "health_check",
+              "status": "failed",
+              "detail": "Health check timed out. Ensure your health_check URL is correct in .tracemain.yml."
+            }' || true
+
+      # ── Stage: tests_running ───────────────────────────────
+      # Run the customer's test command from .tracemain.yml
+      - name: Report tests_running (start)
+        if: success()
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "tests_running",
+              "status": "in_progress"
+            }' || true
+
+      - name: Run test suite
+        id: tests
+        if: success()
+        run: |
+          TEST_CMD=""
+          if [ -f .tracemain.yml ]; then
+            TEST_CMD=$(grep -E '^\s*test_command:' .tracemain.yml | head -1 | sed 's/^[[:space:]]*test_command:[[:space:]]*//' | sed 's/^"//' | sed 's/"$//')
+          fi
+
+          if [ -z "$TEST_CMD" ]; then
+            echo "No test_command in .tracemain.yml — skipping test suite"
+            echo '{"passed":0,"failed":0,"total":0,"output":"No test_command configured"}' > /tmp/test_results.json
+            echo "TEST_SKIPPED=true" >> $GITHUB_ENV
+            exit 0
+          fi
+
+          echo "Running tests: $TEST_CMD"
+
+          # Capture output and exit code
+          set +e
+          TEST_OUTPUT=$(eval "$TEST_CMD" 2>&1)
+          TEST_EXIT=$?
+          set -e
+
+          echo "$TEST_OUTPUT"
+
+          # Try to extract pass/fail/total from common test runner output patterns
+          # Supports: jest, mocha, vitest, pytest-style output
+          PASSED=$(echo "$TEST_OUTPUT" | grep -oP '(\d+)\s*(passing|passed|tests? passed)' | grep -oP '^\d+' | head -1 || echo "0")
+          FAILED=$(echo "$TEST_OUTPUT" | grep -oP '(\d+)\s*(failing|failed|tests? failed)' | grep -oP '^\d+' | head -1 || echo "0")
+
+          if [ -z "$PASSED" ]; then PASSED=0; fi
+          if [ -z "$FAILED" ]; then FAILED=0; fi
+          TOTAL=$((PASSED + FAILED))
+
+          # If we couldn't parse, use exit code
+          if [ "$TOTAL" -eq 0 ]; then
+            if [ "$TEST_EXIT" -eq 0 ]; then
+              PASSED=1; TOTAL=1;
+            else
+              FAILED=1; TOTAL=1;
+            fi
+          fi
+
+          # Truncate output for JSON
+          TRUNCATED_OUTPUT=$(echo "$TEST_OUTPUT" | tail -50)
+
+          # Write results JSON
+          cat > /tmp/test_results.json <<EOF
+          {
+            "passed": $PASSED,
+            "failed": $FAILED,
+            "total": $TOTAL,
+            "output": $(echo "$TRUNCATED_OUTPUT" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' 2>/dev/null || echo '""')
+          }
+          EOF
+
+          echo "TEST_EXIT_CODE=$TEST_EXIT" >> $GITHUB_ENV
+
+          # Don't fail the step on test failures — we report them via callback
+          exit 0
+
+      - name: Report tests_complete
+        if: success()
+        run: |
+          RESULTS=$(cat /tmp/test_results.json 2>/dev/null || echo '{"passed":0,"failed":0,"total":0}')
+
+          if [ "${TEST_EXIT_CODE:-0}" -ne 0 ] && [ "${TEST_SKIPPED:-false}" = "false" ]; then
+            STAGE="tests_failed"
+            STATUS="failed"
+          else
+            STAGE="tests_complete"
+            STATUS="done"
+          fi
+
+          # URL-safe JSON payload with results in detail
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"role\": \"${{ github.event.inputs.role }}\",
+              \"stage\": \"${STAGE}\",
+              \"status\": \"${STATUS}\",
+              \"detail\": $(echo "$RESULTS" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' 2>/dev/null || echo '"{}"')
+            }" || true
+
+      # ── Stage: smoke_running ───────────────────────────────
+      # Run the agent-generated test plan against the live service
+      - name: Report smoke_running (start)
+        if: success()
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "smoke_running",
+              "status": "in_progress"
+            }' || true
+
+      - name: Setup Node.js
+        if: success()
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run smoke tests
+        id: smoke
+        if: success()
+        env:
+          TEST_PLAN_JSON: ${{ github.event.inputs.test_plan }}
+        run: |
+          # Determine the app port from .tracemain.yml or default to 3000
+          APP_PORT=3000
+          if [ -f .tracemain.yml ]; then
+            CUSTOM_PORT=$(grep -E '^\s*port:' .tracemain.yml | head -1 | sed 's/^[[:space:]]*port:[[:space:]]*//')
+            if [ -n "$CUSTOM_PORT" ]; then
+              APP_PORT=$CUSTOM_PORT
+            fi
+          fi
+
+          TARGET="http://localhost:${APP_PORT}"
+
+          # Check if we have a test plan
+          if [ -z "$TEST_PLAN_JSON" ] || [ "$TEST_PLAN_JSON" = "[]" ]; then
+            echo "No test plan provided — writing empty smoke results"
+            echo '{"target":"'"$TARGET"'","totalRequests":0,"results":[],"successCount":0,"errorCount":0,"errorRate":0,"latency":{"p50":0,"p95":0,"avg":0,"min":0,"max":0},"timestamp":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","durationMs":0}' > /tmp/smoke_results.json
+            exit 0
+          fi
+
+          # Write test plan to a temp file
+          echo "$TEST_PLAN_JSON" > /tmp/test_plan.json
+
+          # Install tsx for running TypeScript
+          npm install -g tsx 2>/dev/null || true
+
+          # Run the smoke test runner
+          # The runner is bundled in the repo — if not present, use inline Node.js
+          if [ -f "node_modules/.bin/tsx" ] || command -v tsx &> /dev/null; then
+            # Write a minimal inline smoke runner (the repo's run-smoke.ts may not be checked out)
+            cat > /tmp/smoke-runner.mjs << 'RUNNER_EOF'
+          const args = process.argv.slice(2);
+          const TARGET = args.find((a, i) => args[i-1] === '--target') || process.env.SMOKE_TARGET || 'http://localhost:3000';
+          const planRaw = process.env.TEST_PLAN_JSON || '[]';
+          let plan;
+          try { plan = JSON.parse(planRaw); } catch { plan = []; }
+          if (!Array.isArray(plan)) plan = plan.tests || plan.test_plan || [];
+
+          const results = [];
+          const startTime = performance.now();
+
+          for (let i = 0; i < plan.length; i++) {
+            const entry = plan[i];
+            const method = entry.method || entry.params?.method || 'GET';
+            const path = entry.path || entry.params?.path;
+            if (!path) continue;
+            const payload = entry.payload || entry.params?.payload;
+            const url = TARGET + path;
+            const start = performance.now();
+            try {
+              const res = await fetch(url, {
+                method,
+                headers: payload ? { 'Content-Type': 'application/json' } : {},
+                body: payload ? JSON.stringify(payload) : undefined,
+              });
+              await res.text();
+              results.push({ index: i, method, path, statusCode: res.status, latencyMs: Math.round((performance.now() - start) * 100) / 100 });
+            } catch (err) {
+              results.push({ index: i, method, path, statusCode: 0, latencyMs: Math.round((performance.now() - start) * 100) / 100, error: err.message });
+            }
+          }
+
+          const latencies = results.map(r => r.latencyMs).sort((a,b) => a-b);
+          const pct = (sorted, p) => sorted.length === 0 ? 0 : sorted[Math.max(0, Math.ceil((p/100)*sorted.length)-1)];
+          const errors = results.filter(r => r.statusCode >= 500 || r.statusCode === 0);
+
+          const output = {
+            target: TARGET,
+            totalRequests: results.length,
+            results,
+            successCount: results.length - errors.length,
+            errorCount: errors.length,
+            errorRate: results.length > 0 ? errors.length / results.length : 0,
+            latency: { p50: pct(latencies,50), p95: pct(latencies,95), avg: latencies.length>0 ? Math.round((latencies.reduce((a,b)=>a+b,0)/latencies.length)*100)/100 : 0, min: latencies[0]||0, max: latencies[latencies.length-1]||0 },
+            timestamp: new Date().toISOString(),
+            durationMs: Math.round(performance.now() - startTime),
+          };
+
+          console.log(JSON.stringify(output, null, 2));
+          RUNNER_EOF
+
+            node /tmp/smoke-runner.mjs --target "$TARGET" > /tmp/smoke_results.json 2>/tmp/smoke_stderr.log
+            cat /tmp/smoke_stderr.log >&2 || true
+          else
+            echo "tsx not available — writing empty smoke results"
+            echo '{"target":"'"$TARGET"'","totalRequests":0,"results":[],"successCount":0,"errorCount":0,"errorRate":0,"latency":{"p50":0,"p95":0,"avg":0,"min":0,"max":0},"timestamp":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","durationMs":0}' > /tmp/smoke_results.json
+          fi
+
+      - name: Report smoke_complete
+        if: success()
+        run: |
+          RESULTS=$(cat /tmp/smoke_results.json 2>/dev/null || echo '{}')
+
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"role\": \"${{ github.event.inputs.role }}\",
+              \"stage\": \"smoke_complete\",
+              \"status\": \"done\",
+              \"detail\": $(echo "$RESULTS" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))' 2>/dev/null || echo '"{}"')
+            }" || true
+
+      - name: Report smoke_failed
+        if: failure()
+        run: |
+          curl -sS -X POST "${{ github.event.inputs.callback_url }}" \
+            -H "Authorization: Bearer ${{ github.event.inputs.run_token }}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "role": "${{ github.event.inputs.role }}",
+              "stage": "smoke_failed",
+              "status": "failed",
+              "detail": "Smoke test execution failed. Check the Actions log for details."
+            }' || true
+
+      # ── Cleanup ────────────────────────────────────────────
+      - name: Stop application
+        if: always()
+        run: |
+          if [ -n "$APP_PID" ]; then
+            kill $APP_PID 2>/dev/null || true
+            echo "Application stopped (PID: $APP_PID)"
+          fi
