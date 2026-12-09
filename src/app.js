@@ -47,6 +47,21 @@ function createApp() {
     });
   });
 
+  app.get('/api/stats', (req, res) => {
+    const itemCount = items.length;
+    const totalCents = items.reduce((sum, item) => sum + Math.round(item.price * 100), 0);
+    const totalValue = totalCents / 100;
+    const averagePrice = itemCount > 0 ? Math.round(totalCents / itemCount) / 100 : 0;
+
+    res.status(200).json({
+      itemCount,
+      totalValue,
+      averagePrice,
+      uptimeSeconds: Math.round(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   app.get('/api/items/:id', (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {

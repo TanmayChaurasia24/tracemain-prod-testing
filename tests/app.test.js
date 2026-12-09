@@ -43,6 +43,34 @@ describe('TraceMain Express API Server', () => {
     expect(body.items[0]).toMatchObject({ id: 1, name: 'Widget Alpha' });
   });
 
+  test('GET /api/stats returns aggregated inventory and uptime stats', async () => {
+    const initialRes = await fetch(`${baseUrl}/api/stats`);
+    expect(initialRes.status).toBe(200);
+    const initialBody = await initialRes.json();
+    expect(initialBody).toMatchObject({
+      itemCount: 2,
+      totalValue: 69.49,
+      averagePrice: 34.75,
+    });
+    expect(typeof initialBody.uptimeSeconds).toBe('number');
+    expect(typeof initialBody.timestamp).toBe('string');
+
+    await fetch(`${baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Widget Gamma', price: 20.51 }),
+    });
+
+    const updatedRes = await fetch(`${baseUrl}/api/stats`);
+    expect(updatedRes.status).toBe(200);
+    const updatedBody = await updatedRes.json();
+    expect(updatedBody).toMatchObject({
+      itemCount: 3,
+      totalValue: 90,
+      averagePrice: 30,
+    });
+  });
+
   test('GET /api/items/:id returns item by id and 404 for missing id', async () => {
     const found = await fetch(`${baseUrl}/api/items/1`);
     expect(found.status).toBe(200);
